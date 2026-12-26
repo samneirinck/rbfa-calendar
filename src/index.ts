@@ -76,35 +76,47 @@ function parsePathParam(request: Request): Response | number {
   return id;
 }
 
-async function graphql<T>(body: any): Promise<T> {
-  const response = await fetch("https://datalake-prod2018.rbfa.be/graphql", {
+async function graphql<T>(body: any): Promise<T | Response> {
+  const response = await fetch("https://www.rbfa.be/graphql", {
     method: "POST",
     headers: {
+      "User-Agent":
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:157.0) Gecko/20100101 Firefox/157.0",
+      "Accept-Language": "nl,en-US;q=0.9,en;q=0.8",
+      "Accept-Encoding": "gzip",
+      Accept: "*/*",
+      Origin: "https://www.rbfa.be",
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
   });
 
-  return response.json() as T;
+  // RBFA can return an HTML denial page with HTTP 200.
+  if (!response.ok || !response.headers.get("content-type")?.includes("json")) {
+    return new Response("RBFA data is temporarily unavailable", { status: 502 });
+  }
+  return response.json<T>();
 }
 export class MatchDetails extends WorkerEntrypoint {
   async fetch(request: Request): Promise<Response> {
     const matchId = parsePathParam(request);
+    if (matchId instanceof Response) return matchId;
 
     const matchDetails = await graphql<MatchDetailResponse>({
       operationName: "GetMatchDetail",
       variables: {
-        matchId,
+        matchId: String(matchId),
         language: "nl",
       },
       extensions: {
         persistedQuery: {
           version: 1,
           sha256Hash:
-            "cd8867b845c206fe7aa75c1ebf7b53cbda0ff030253a45e2e2b4bcc13ee46c9a",
+            "e4194e20528d04a046bd71ea20a044dbd445144b1104f5e6f5992cfdcf43a793",
         },
       },
     });
+    if (matchDetails instanceof Response) return matchDetails;
     return new Response(
       JSON.stringify(matchDetails.data.matchDetail.location),
       {
@@ -120,7 +132,7 @@ export default {
   async fetch(request: Request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
     const teamId = parsePathParam(request);
-    // Fetch cal info for team
+    if (teamId instanceof Response) return teamId;
 
     const headers = new Headers();
     headers.set("Content-Type", "text/calendar");
@@ -129,25 +141,26 @@ export default {
     const teamCalendar = await graphql<TeamCalendarResponse>({
       operationName: "GetTeamCalendar",
       variables: {
-        teamId,
+        teamId: String(teamId),
         language: "nl",
-        sortByDate: "asc",
       },
       extensions: {
         persistedQuery: {
           version: 1,
           sha256Hash:
-            "3f0441e6723b9852b4f0cff2c872f4aa674c5de2d23589efc70c7a4ffb7f6383",
+            "5cc5fac5f4819eb5aba7e1961e46bb61105a99f234141f0f862a344bdc17b164",
         },
       },
     });
+
+    if (teamCalendar instanceof Response) return teamCalendar;
 
     const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:RBFACALSYNC"];
 
     function toDtString(date: Date) {
       return `${date.toISOString().replaceAll("-", "").replaceAll(":", "").split(".")[0]}`;
     }
-    const escapeText = (s) =>
+    const escapeText = (s: string) =>
       s
         .replace(/\\/g, "\\\\")
         .replace(/;/g, "\\;")
@@ -184,7 +197,8 @@ export default {
 
       const locationResponse =
         await ctx.exports.MatchDetails.fetch(teamLocationRequest);
-      const location = (await locationResponse.json()) as MatchLocation;
+      if (!locationResponse.ok) return locationResponse;
+      const location = await locationResponse.json<MatchLocation | null>();
       lines.push("BEGIN:VEVENT");
       lines.push(`UID:${match.id}`);
       lines.push("DTSTAMP:20260101T120000");
@@ -192,11 +206,13 @@ export default {
       lines.push(`DTEND:${toDtString(end)}`);
       lines.push(`SUMMARY:${match.homeTeam.name} - ${match.awayTeam.name}`);
       lines.push(`DESCRIPTION:${match.series.name}`);
-      lines.push(
-        foldLine(
-          `LOCATION:${location.address}, ${location.postalCode} ${location.city}`,
-        ),
-      );
+      if (location) {
+        lines.push(
+          foldLine(
+            `LOCATION:${location.address}, ${location.postalCode} ${location.city}`,
+          ),
+        );
+      }
       lines.push(`URL:https://www.rbfa.be/nl/wedstrijd/${match.id}`);
       lines.push("END:VEVENT");
     }
